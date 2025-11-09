@@ -42,7 +42,7 @@ encText = urllib.parse.quote(quote)
 blog_data = [] # 1,000개의 링크와 제목을 저장할 최종 리스트
 print(f"\n---  API 호출 시작 (최대 1,000개 수집) ---")
 
-for start_index in range(1, 501, 100): 
+for start_index in range(1, 251, 100): 
     # display=100 (고정), start=start_index (변경)
     url = (f"https://openapi.naver.com/v1/search/blog?query={encText}"
            f"&display=100&start={start_index}")
@@ -86,15 +86,27 @@ for start_index in range(1, 501, 100):
         print(f"  [오류] API 호출 중 예외 발생: {e}")
         break # 예외 발생 시 반복 중단
     
-    # (중요) API에 과도한 요청을 피하기 위한 0.2초 대기
+    # API에 과도한 요청을 피하기 위한 0.2초 대기
     time.sleep(0.2) 
 
 print(f"\n--- API 호출 완료 ---")
 print(f"--- 총 {len(blog_data)}개의 유효한 네이버 블로그를 찾았습니다 ---")
 
 
-# --- 3. (기존과 동일) 스크래핑과 키워드 추출 동시 진행 ---
-keywords = ["우울", "불안", "스트레스", "긴장", "편안", "심리"] 
+# --- 3.  스크래핑과 키워드 추출 동시 진행 ---
+keywords = ["효능", "허브티 효능", "이완", "휴식", "진정"] 
+
+exclude_keywords = [
+    "고양이", "강아지", "반려동물", "펫", "댕댕이", "냥이", "라오스", "TV", "카페", "여행", "맛집", "세트", "할인", "수수료", "광고", "과일", "뷰티", "피부"
+]
+
+# 3-3.  걸러낼 잡음(Junk) 패턴 (이 패턴이 포함된 줄은 제외)
+junk_patterns = [
+    "http", "www.", ".com", ".net", "co.kr", # URL 패턴
+    "이웃추가", "서로이웃", "서이추",         # 네이버 블로그 버튼
+    "Copyright", "ⓒ", "무단 전재", "재배포 금지" # 저작권 문구
+]
+
 vector_data_to_store = [] 
 output_filename = "crawled_data.jsonl"
 excel_filename = "crawled_data.xlsx"
@@ -126,32 +138,45 @@ for blog in blog_data:
                 driver.switch_to.default_content() 
                 continue 
 
-        # --- 4. (기존과 동일) 문장 분리 및 키워드 검사 ---
+# --- 4.  문장 분리 및 3중 필터링 ---
         if not text_content: 
             driver.switch_to.default_content()
             continue
+        
+        # 1.  마침표(.) 대신 줄바꿈(\n)으로 텍스트를 나눔
+        lines = text_content.split('\n')
+        
+        for line in lines:
+            cleaned_line = line.strip() # 문장(줄) 앞뒤 공백 제거
 
-        sentences = text_content.split('.')
-        for sentence in sentences:
-            found_keywords = [k for k in keywords if k in sentence]
-            
-            if found_keywords:
-                cleaned_sentence = sentence.strip()
-                if cleaned_sentence and len(cleaned_sentence) > 10: 
+            # 2.  3중 필터링 로직 적용
+            if cleaned_line and len(cleaned_line) > 15: # (필터 1: 너무 짧은 줄 제외)
+                
+                # (필터 2: 포함 키워드가 1개 이상 있는지 검사)
+                found_keywords = [k for k in keywords if k in cleaned_line]
+                
+                if found_keywords: # 포함 키워드가 있다면,
                     
-                    data_object = {
-                        "id": str(uuid.uuid4()), 
-                        "text_to_embed": cleaned_sentence + ".", 
-                        "metadata": {
-                            "source_query": quote, 
-                            "blog_url": blog['url'], 
-                            "blog_title": blog['title'], 
-                            "matched_keywords": found_keywords 
+                    # (필터 3: 제외 키워드나 잡음 패턴이 *없는지* 검사)
+                    has_exclude = any(ex_k in cleaned_line for ex_k in exclude_keywords)
+                    has_junk = any(junk in cleaned_line for junk in junk_patterns)
+                    
+                    if not has_exclude and not has_junk: # <- 둘 다 없을 때만 통과
+                        
+                        # 3. (맵핑) 데이터 객체 생성
+                        data_object = {
+                            "id": str(uuid.uuid4()), 
+                            "text_to_embed": cleaned_line, # 마침표가 없으므로 .을 붙이지 않음
+                            "metadata": {
+                                "source_query": quote, 
+                                "blog_url": blog['url'], 
+                                "blog_title": blog['title'], 
+                                "matched_keywords": found_keywords 
+                            }
                         }
-                    }
-                    vector_data_to_store.append(data_object)
+                        vector_data_to_store.append(data_object)
 
-        driver.switch_to.default_content() 
+        driver.switch_to.default_content() # iframe 탈출
 
     except Exception as e:
         print(f"  [오류] {blog['url']} 전체 스크래핑 실패: {e}")
@@ -163,7 +188,7 @@ for blog in blog_data:
 print("--- 🏁 스크래핑 및 추출 완료 ---")
 driver.quit() # 브라우저 종료
 
-# --- 5. (기존과 동일) jsonl 파일로 저장 ---
+# --- 5.jsonl 파일로 저장 ---
 print(f"\n--- 💾 {output_filename} 파일로 저장 시작 ---")
 try:
     with open(output_filename, 'w', encoding='utf-8') as f:
@@ -175,14 +200,14 @@ try:
 except Exception as e:
     print(f"  [오류] jsonl 파일 저장 실패: {e}")
 
-# --- 6. (수정됨) 엑셀 파일로 저장 (불법/제어 문자 제거 기능 추가) ---
+# --- 6. 엑셀 파일로 저장 (불법/제어 문자 제거 기능 추가) ---
 print(f"\n--- 📊 {excel_filename} 파일로 저장 시작 ---")
 
 # 6-1. 엑셀에 저장하기 위해 '평평한' 데이터 리스트를 새로 만듭니다.
 data_for_excel = []
 
-# 6-1-1. (신규) 엑셀(XML)이 거부하는 불법 제어 문자를 제거하기 위한 정규식
-# (파일 상단에 'import re'가 이미 되어 있어야 합니다)
+# 6-1-1. 엑셀(XML)이 거부하는 불법 제어 문자를 제거하기 위한 정규식
+
 # \x00-\x08, \x0B, \x0C, \x0E-\x1F 범위의 문자들을 찾습니다.
 illegal_xml_chars_re = re.compile(r'[\x00-\x08\x0B\x0C\x0E-\x1F]')
 
